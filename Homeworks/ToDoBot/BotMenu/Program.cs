@@ -39,11 +39,20 @@ try
 
     int maxTaskLength = ReadLimit("Введите максимально допустимую длину задачи:");
 
-    IUserRepository userRepository = new InMemoryUserRepository();
+    string dataDirectoryPath = Path.Combine(
+        Environment.GetFolderPath(
+            Environment.SpecialFolder.UserProfile),
+        "Otus",
+        "Data",
+        "ToDoBot");
+
+    IUserRepository userRepository = new FileUserRepository(
+        Path.Combine(dataDirectoryPath, "Users"));
 
     IUserService userService = new UserService(userRepository);
 
-    IToDoRepository toDoRepository = new InMemoryToDoRepository();
+    IToDoRepository toDoRepository = new FileToDoRepository(
+        Path.Combine(dataDirectoryPath, "Tasks"));
 
     IToDoService toDoService = new ToDoService(toDoRepository, maxTaskCount, maxTaskLength);
 
