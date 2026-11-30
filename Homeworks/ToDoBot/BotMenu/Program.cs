@@ -58,7 +58,20 @@ try
 
     IToDoReportService toDoReportService = new ToDoReportService(toDoRepository);
 
-    IUpdateHandler updateHandler = new UpdateHandler(userService, toDoService, toDoReportService);
+    IScenarioContextRepository contextRepository =
+        new InMemoryScenarioContextRepository();
+
+    IScenario[] scenarios =
+    [
+        new AddTaskScenario(userService, toDoService)
+    ];
+
+    IUpdateHandler updateHandler = new UpdateHandler(
+        userService,
+        toDoService,
+        toDoReportService,
+        scenarios,
+        contextRepository);
 
     TelegramBotClient botClient = new TelegramBotClient(configuration.BotToken);
 
@@ -82,6 +95,7 @@ try
         new() { Command = "removetask", Description = "Удалить задачу" },
         new() { Command = "find", Description = "Найти задачи" },
         new() { Command = "report", Description = "Показать статистику" },
+        new() { Command = "cancel", Description = "Отменить текущий сценарий" },
         new() { Command = "hidekeyboard", Description = "Скрыть клавиатуру" }
     ];
 

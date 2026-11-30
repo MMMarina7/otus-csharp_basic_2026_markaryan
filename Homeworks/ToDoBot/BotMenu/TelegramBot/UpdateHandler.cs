@@ -9,15 +9,21 @@ public class UpdateHandler : IUpdateHandler
     private readonly IUserService _userService;
     private readonly IToDoService _toDoService;
     private readonly IToDoReportService _toDoReportService;
+    private readonly IReadOnlyList<IScenario> _scenarios;
+    private readonly IScenarioContextRepository _contextRepository;
 
     public UpdateHandler(
         IUserService userService,
         IToDoService toDoService,
-        IToDoReportService toDoReportService)
+        IToDoReportService toDoReportService,
+        IEnumerable<IScenario> scenarios,
+        IScenarioContextRepository contextRepository)
     {
         _userService = userService;
         _toDoService = toDoService;
         _toDoReportService = toDoReportService;
+        _scenarios = scenarios.ToList();
+        _contextRepository = contextRepository;
     }
 
     public async Task HandleUpdateAsync(
@@ -37,6 +43,35 @@ public class UpdateHandler : IUpdateHandler
             string command = message.Text.Trim();
             long telegramUserId = message.From.Id;
             ToDoUser? user = await _userService.GetUserAsync(telegramUserId, ct);
+
+            if (command.Equals("/cancel", StringComparison.OrdinalIgnoreCase))
+            {
+                await _contextRepository.ResetContext(telegramUserId, ct);
+
+                await botClient.SendMessage(
+                    message.Chat,
+                    "Сценарий отменён.",
+                    replyMarkup: user == null
+                        ? BotKeyboards.CreateStartKeyboard()
+                        : BotKeyboards.CreateMainKeyboard(),
+                    cancellationToken: ct);
+
+                return;
+            }
+
+            ScenarioContext? context =
+                await _contextRepository.GetContext(telegramUserId, ct);
+
+            if (context != null)
+            {
+                await ProcessScenarioAsync(
+                    botClient,
+                    context,
+                    update,
+                    ct);
+
+                return;
+            }
 
             switch (command.ToLowerInvariant())
             {
@@ -59,7 +94,7 @@ public class UpdateHandler : IUpdateHandler
                 await botClient.SendMessage(
                     message.Chat,
                     "Сначала зарегистрируйтесь с помощью команды /start.",
-                    replyMarkup: CreateStartKeyboard(),
+                    replyMarkup: BotKeyboards.CreateStartKeyboard(),
                     cancellationToken: ct);
 
                 return;
@@ -79,17 +114,19 @@ public class UpdateHandler : IUpdateHandler
                 return;
             }
 
-            const string addTaskCommand = "/addtask";
-            if (command.Equals(addTaskCommand, StringComparison.OrdinalIgnoreCase) ||
-                command.StartsWith(addTaskCommand + " ", StringComparison.OrdinalIgnoreCase))
+            if (command.Equals("/addtask", StringComparison.OrdinalIgnoreCase))
             {
-                string taskName = command[addTaskCommand.Length..].Trim();
-                ToDoItem task = await _toDoService.AddAsync(user, taskName, ct);
+                ScenarioContext addTaskContext = new(ScenarioType.AddTask)
+                {
+                    UserId = telegramUserId
+                };
 
-                await botClient.SendMessage(
-                    message.Chat,
-                    $"Задача \"{task.Name}\" добавлена. Id: {task.Id}",
-                    cancellationToken: ct);
+                await ProcessScenarioAsync(
+                    botClient,
+                    addTaskContext,
+                    update,
+                    ct);
+
                 return;
             }
 
@@ -160,7 +197,7 @@ public class UpdateHandler : IUpdateHandler
            await botClient.SendMessage(
                 message.Chat,
                 $"Привет, {user.TelegramUserName}! Вы зарегистрированы.",
-                replyMarkup: CreateMainKeyboard(),
+                replyMarkup: BotKeyboards.CreateMainKeyboard(),
                 cancellationToken: ct);
             return;
         }
@@ -168,7 +205,7 @@ public class UpdateHandler : IUpdateHandler
         await botClient.SendMessage(
             message.Chat,
             $"{user.TelegramUserName}, вы уже зарегистрированы.",
-            replyMarkup: CreateMainKeyboard(),
+            replyMarkup: BotKeyboards.CreateMainKeyboard(),
             cancellationToken: ct);
     }
 
@@ -196,7 +233,8 @@ public class UpdateHandler : IUpdateHandler
                 "/info - Информация",
                 "/find <начало названия> - Найти задачи",
                 "/report - Показать статистику по задачам",
-                "/addtask <название> - Добавить задачу",
+                "/addtask - Добавить задачу",
+                "/cancel - Отменить текущий сценарий",
                 "/showtasks - Показать активные задачи",
                 "/showalltasks - Показать все задачи",
                 "/completetask <Id> - Завершить задачу",
@@ -204,8 +242,8 @@ public class UpdateHandler : IUpdateHandler
         }
 
         ReplyKeyboardMarkup keyboard = user == null
-            ? CreateStartKeyboard()
-            : CreateMainKeyboard();
+            ? BotKeyboards.CreateStartKeyboard()
+            : BotKeyboards.CreateMainKeyboard();
 
         await botClient.SendMessage(
             message.Chat,
@@ -245,9 +283,14 @@ public class UpdateHandler : IUpdateHandler
         string responseText = "Активные задачи:";
         foreach (ToDoItem task in tasks)
         {
+            string deadline = task.Deadline == default
+                ? "не указан"
+                : task.Deadline.ToString("dd.MM.yyyy");
+
             responseText +=
                 $"\n{task.Name} — " +
                 $"{task.CreatedAt:dd.MM.yyyy HH:mm:ss} — " +
+                $"срок: {deadline} — " +
                 $"`{task.Id}`";
         }
 
@@ -279,10 +322,15 @@ public class UpdateHandler : IUpdateHandler
         foreach (ToDoItem task in tasks)
         {
             string state = task.State == ToDoItemState.Active ? "Активна" : "Выполнена";
+            string deadline = task.Deadline == default
+                ? "не указан"
+                : task.Deadline.ToString("dd.MM.yyyy");
+
             responseText +=
                 $"\n{task.Name} — " +
                 $"{state} — " +
                 $"{task.CreatedAt:dd.MM.yyyy HH:mm:ss} — " +
+                $"срок: {deadline} — " +
                 $"`{task.Id}`";
         }
 
@@ -358,9 +406,14 @@ public class UpdateHandler : IUpdateHandler
         string responseText = "Найденные задачи:";
         foreach (ToDoItem task in tasks)
         {
+            string deadline = task.Deadline == default
+                ? "не указан"
+                : task.Deadline.ToString("dd.MM.yyyy");
+
             responseText +=
                 $"\n{task.Name} — " +
                 $"{task.CreatedAt:dd.MM.yyyy HH:mm:ss} — " +
+                $"срок: {deadline} — " +
                 $"`{task.Id}`";
         }
 
@@ -409,38 +462,35 @@ public class UpdateHandler : IUpdateHandler
             cancellationToken: ct);
     }
 
-    private static ReplyKeyboardMarkup CreateStartKeyboard()
+    private IScenario GetScenario(ScenarioType scenario)
     {
-        return new ReplyKeyboardMarkup(
-            new[]
-            {
-                new[]
-                {
-                    new KeyboardButton("/start")
-                }
-            })
-        {
-            ResizeKeyboard = true
-        };
+        return _scenarios.FirstOrDefault(item => item.CanHandle(scenario))
+            ?? throw new InvalidOperationException(
+                $"Обработчик сценария {scenario} не найден.");
     }
 
-    private static ReplyKeyboardMarkup CreateMainKeyboard()
+    private async Task ProcessScenarioAsync(
+        ITelegramBotClient botClient,
+        ScenarioContext context,
+        Update update,
+        CancellationToken ct)
     {
-        return new ReplyKeyboardMarkup(
-            new[]
-            {
-                new[]
-                {
-                    new KeyboardButton("/showalltasks")
-                },
-                new[]
-                {
-                    new KeyboardButton("/showtasks"),
-                    new KeyboardButton("/report")
-                }
-            })
+        IScenario scenario = GetScenario(context.CurrentScenario);
+        ScenarioResult result = await scenario.HandleMessageAsync(
+            botClient,
+            context,
+            update,
+            ct);
+
+        if (result == ScenarioResult.Completed)
         {
-            ResizeKeyboard = true
-        };
+            await _contextRepository.ResetContext(context.UserId, ct);
+            return;
+        }
+
+        await _contextRepository.SetContext(
+            context.UserId,
+            context,
+            ct);
     }
 }

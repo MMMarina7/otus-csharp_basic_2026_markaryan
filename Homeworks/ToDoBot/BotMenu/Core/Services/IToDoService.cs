@@ -4,7 +4,11 @@ public interface IToDoService
 
     Task<IReadOnlyList<ToDoItem>> GetActiveByUserIdAsync(Guid userId, CancellationToken ct);
 
-    Task<ToDoItem> AddAsync(ToDoUser user, string name, CancellationToken ct);
+    Task<ToDoItem> AddAsync(
+        ToDoUser user,
+        string name,
+        DateTime deadline,
+        CancellationToken ct);
 
     Task MarkCompletedAsync(Guid id, CancellationToken ct);
 

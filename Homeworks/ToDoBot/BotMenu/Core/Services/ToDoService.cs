@@ -24,7 +24,11 @@ public class ToDoService : IToDoService
         return await _toDoRepository.GetActiveByUserIdAsync(userId, ct);
     }
 
-    public async Task<ToDoItem> AddAsync(ToDoUser user, string name, CancellationToken ct)
+    public async Task<ToDoItem> AddAsync(
+        ToDoUser user,
+        string name,
+        DateTime deadline,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(user);
 
@@ -66,7 +70,10 @@ public class ToDoService : IToDoService
             throw new DuplicateTaskException(name);
         }
 
-        ToDoItem task = new ToDoItem(name, user);
+        ToDoItem task = new ToDoItem(
+            name,
+            user,
+            deadline);
 
         await _toDoRepository.AddAsync(task, ct);
 
