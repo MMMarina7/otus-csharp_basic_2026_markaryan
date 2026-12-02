@@ -28,11 +28,7 @@ public static class BotKeyboards
                 },
                 new[]
                 {
-                    new KeyboardButton("/showalltasks")
-                },
-                new[]
-                {
-                    new KeyboardButton("/showtasks"),
+                    new KeyboardButton("/show"),
                     new KeyboardButton("/report")
                 }
             })
@@ -54,5 +50,107 @@ public static class BotKeyboards
         {
             ResizeKeyboard = true
         };
+    }
+
+    public static InlineKeyboardMarkup CreateShowListsKeyboard(
+        IReadOnlyList<ToDoList> lists)
+    {
+        List<InlineKeyboardButton[]> rows = new()
+        {
+            new[]
+            {
+                InlineKeyboardButton.WithCallbackData(
+                    "📌Без списка",
+                    new ToDoListCallbackDto
+                    {
+                        Action = "show",
+                        ToDoListId = null
+                    }.ToString())
+            }
+        };
+
+        rows.AddRange(lists.Select(list =>
+            new[]
+            {
+                InlineKeyboardButton.WithCallbackData(
+                    list.Name,
+                    new ToDoListCallbackDto
+                    {
+                        Action = "show",
+                        ToDoListId = list.Id
+                    }.ToString())
+            }));
+
+        rows.Add(
+            new[]
+            {
+                InlineKeyboardButton.WithCallbackData("🆕Добавить", "addlist"),
+                InlineKeyboardButton.WithCallbackData("❌Удалить", "deletelist")
+            });
+
+        return new InlineKeyboardMarkup(rows);
+    }
+
+    public static InlineKeyboardMarkup CreateTaskListKeyboard(
+        IReadOnlyList<ToDoList> lists)
+    {
+        List<InlineKeyboardButton[]> rows = new()
+        {
+            new[]
+            {
+                InlineKeyboardButton.WithCallbackData(
+                    "📌Без списка",
+                    new ToDoListCallbackDto
+                    {
+                        Action = "selectlist",
+                        ToDoListId = null
+                    }.ToString())
+            }
+        };
+
+        rows.AddRange(lists.Select(list =>
+            new[]
+            {
+                InlineKeyboardButton.WithCallbackData(
+                    list.Name,
+                    new ToDoListCallbackDto
+                    {
+                        Action = "selectlist",
+                        ToDoListId = list.Id
+                    }.ToString())
+            }));
+
+        return new InlineKeyboardMarkup(rows);
+    }
+
+    public static InlineKeyboardMarkup CreateDeleteListsKeyboard(
+        IReadOnlyList<ToDoList> lists)
+    {
+        IEnumerable<InlineKeyboardButton[]> rows = lists.Select(list =>
+            new[]
+            {
+                InlineKeyboardButton.WithCallbackData(
+                    list.Name,
+                    new ToDoListCallbackDto
+                    {
+                        Action = "deletelist",
+                        ToDoListId = list.Id
+                    }.ToString())
+            });
+
+        return new InlineKeyboardMarkup(rows);
+    }
+
+    public static InlineKeyboardMarkup CreateDeleteConfirmationKeyboard()
+    {
+        return new InlineKeyboardMarkup(
+            new[]
+            {
+                new[]
+                {
+                    InlineKeyboardButton.WithCallbackData("✅Да", "yes"),
+                    InlineKeyboardButton.WithCallbackData("❌Нет", "no")
+                }
+            });
     }
 }

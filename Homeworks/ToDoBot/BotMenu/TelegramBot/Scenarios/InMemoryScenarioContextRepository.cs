@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
+
 public class InMemoryScenarioContextRepository : IScenarioContextRepository
 {
-    private readonly Dictionary<long, ScenarioContext> _contexts = new();
+    private readonly ConcurrentDictionary<long, ScenarioContext> _contexts = new();
 
     public Task<ScenarioContext?> GetContext(
         long userId,
@@ -32,7 +34,7 @@ public class InMemoryScenarioContextRepository : IScenarioContextRepository
     {
         ct.ThrowIfCancellationRequested();
 
-        _contexts.Remove(userId);
+        _contexts.TryRemove(userId, out _);
 
         return Task.CompletedTask;
     }

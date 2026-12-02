@@ -8,6 +8,12 @@ public interface IToDoService
         ToDoUser user,
         string name,
         DateTime deadline,
+        ToDoList? list,
+        CancellationToken ct);
+
+    Task<IReadOnlyList<ToDoItem>> GetByUserIdAndList(
+        Guid userId,
+        Guid? listId,
         CancellationToken ct);
 
     Task MarkCompletedAsync(Guid id, CancellationToken ct);

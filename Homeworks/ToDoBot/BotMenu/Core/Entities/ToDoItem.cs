@@ -7,19 +7,22 @@ public class ToDoItem
     public string Name { get; }
     public DateTime CreatedAt { get; }
     public DateTime Deadline { get; }
+    public ToDoList? List { get; }
     public ToDoItemState State { get; set; }
     public DateTime? StateChangedAt { get; set; }
 
     public ToDoItem(
         string name,
         ToDoUser user,
-        DateTime deadline)
+        DateTime deadline,
+        ToDoList? list)
         : this(
             Guid.NewGuid(),
             user,
             name,
             DateTime.UtcNow,
             deadline,
+            list,
             ToDoItemState.Active,
             null)
     {
@@ -32,6 +35,7 @@ public class ToDoItem
         string name,
         DateTime createdAt,
         DateTime deadline,
+        ToDoList? list,
         ToDoItemState state,
         DateTime? stateChangedAt)
     {
@@ -40,6 +44,7 @@ public class ToDoItem
         Name = name;
         CreatedAt = createdAt;
         Deadline = deadline;
+        List = list;
         State = state;
         StateChangedAt = stateChangedAt;
     }

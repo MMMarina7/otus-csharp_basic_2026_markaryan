@@ -28,6 +28,7 @@ public class ToDoService : IToDoService
         ToDoUser user,
         string name,
         DateTime deadline,
+        ToDoList? list,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(user);
@@ -73,11 +74,25 @@ public class ToDoService : IToDoService
         ToDoItem task = new ToDoItem(
             name,
             user,
-            deadline);
+            deadline,
+            list);
 
         await _toDoRepository.AddAsync(task, ct);
 
         return task;
+    }
+
+    public async Task<IReadOnlyList<ToDoItem>> GetByUserIdAndList(
+        Guid userId,
+        Guid? listId,
+        CancellationToken ct)
+    {
+        IReadOnlyList<ToDoItem> tasks =
+            await _toDoRepository.GetAllByUserIdAsync(userId, ct);
+
+        return tasks
+            .Where(task => task.List?.Id == listId)
+            .ToList();
     }
 
     public async Task MarkCompletedAsync(Guid id, CancellationToken ct)

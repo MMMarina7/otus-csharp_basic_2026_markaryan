@@ -9,6 +9,7 @@ public class UpdateHandler : IUpdateHandler
     private readonly IUserService _userService;
     private readonly IToDoService _toDoService;
     private readonly IToDoReportService _toDoReportService;
+    private readonly IToDoListService _toDoListService;
     private readonly IReadOnlyList<IScenario> _scenarios;
     private readonly IScenarioContextRepository _contextRepository;
 
@@ -16,12 +17,14 @@ public class UpdateHandler : IUpdateHandler
         IUserService userService,
         IToDoService toDoService,
         IToDoReportService toDoReportService,
+        IToDoListService toDoListService,
         IEnumerable<IScenario> scenarios,
         IScenarioContextRepository contextRepository)
     {
         _userService = userService;
         _toDoService = toDoService;
         _toDoReportService = toDoReportService;
+        _toDoListService = toDoListService;
         _scenarios = scenarios.ToList();
         _contextRepository = contextRepository;
     }
@@ -31,144 +34,218 @@ public class UpdateHandler : IUpdateHandler
         Update update,
         CancellationToken ct)
     {
-        Message? message = update.Message;
+        try
+        {
+            switch (update)
+            {
+                case { Message: { Text: not null, From: not null } message }:
+                    await OnMessageAsync(botClient, update, message, ct);
+                    break;
+                case { CallbackQuery: { } callbackQuery }:
+                    await OnCallbackQueryAsync(botClient, update, callbackQuery, ct);
+                    break;
+            }
+        }
+        catch (Exception exception)
+        {
+            long? chatId = update.Message?.Chat.Id
+                ?? update.CallbackQuery?.Message?.Chat.Id;
 
-        if (message?.Text == null || message.From == null)
+            if (chatId != null)
+            {
+                await botClient.SendMessage(
+                    chatId,
+                    exception.Message,
+                    cancellationToken: ct);
+            }
+        }
+    }
+
+    private async Task OnMessageAsync(
+        ITelegramBotClient botClient,
+        Update update,
+        Message message,
+        CancellationToken ct)
+    {
+        string command = message.Text!.Trim();
+        long telegramUserId = message.From!.Id;
+        ToDoUser? user = await _userService.GetUserAsync(telegramUserId, ct);
+
+        if (command.Equals("/cancel", StringComparison.OrdinalIgnoreCase))
+        {
+            await _contextRepository.ResetContext(telegramUserId, ct);
+
+            await botClient.SendMessage(
+                message.Chat,
+                "Сценарий отменён.",
+                replyMarkup: user == null
+                    ? BotKeyboards.CreateStartKeyboard()
+                    : BotKeyboards.CreateMainKeyboard(),
+                cancellationToken: ct);
+
+            return;
+        }
+
+        ScenarioContext? context =
+            await _contextRepository.GetContext(telegramUserId, ct);
+
+        if (context != null)
+        {
+            await ProcessScenarioAsync(
+                botClient,
+                context,
+                update,
+                ct);
+
+            return;
+        }
+
+        switch (command.ToLowerInvariant())
+        {
+            case "/start":
+                await HandleStartAsync(botClient, message, user, ct);
+                return;
+            case "/help":
+                await HandleHelpAsync(botClient, message, user, ct);
+                return;
+            case "/info":
+                await HandleInfoAsync(botClient, message, ct);
+                return;
+            case "/hidekeyboard":
+                await HandleHideKeyboardAsync(botClient, message, ct);
+                return;
+        }
+
+        if (user == null)
+        {
+            await botClient.SendMessage(
+                message.Chat,
+                "Сначала зарегистрируйтесь с помощью команды /start.",
+                replyMarkup: BotKeyboards.CreateStartKeyboard(),
+                cancellationToken: ct);
+
+            return;
+        }
+
+        const string findCommand = "/find";
+        if (command.Equals(findCommand, StringComparison.OrdinalIgnoreCase) ||
+            command.StartsWith(findCommand + " ", StringComparison.OrdinalIgnoreCase))
+        {
+            await HandleFindAsync(botClient, message, user, command, ct);
+            return;
+        }
+
+        if (command.Equals("/report", StringComparison.OrdinalIgnoreCase))
+        {
+            await HandleReportAsync(botClient, message, user, ct);
+            return;
+        }
+
+        if (command.Equals("/addtask", StringComparison.OrdinalIgnoreCase))
+        {
+            ScenarioContext addTaskContext = new(ScenarioType.AddTask)
+            {
+                UserId = telegramUserId
+            };
+
+            await ProcessScenarioAsync(
+                botClient,
+                addTaskContext,
+                update,
+                ct);
+
+            return;
+        }
+
+        if (command.Equals("/show", StringComparison.OrdinalIgnoreCase))
+        {
+            await HandleShowListsAsync(botClient, message.Chat.Id, user, ct);
+            return;
+        }
+
+        const string completeTaskCommand = "/completetask";
+        if (command.Equals(completeTaskCommand, StringComparison.OrdinalIgnoreCase) ||
+            command.StartsWith(completeTaskCommand + " ", StringComparison.OrdinalIgnoreCase))
+        {
+            await HandleCompleteTaskAsync(botClient, message, command, ct);
+            return;
+        }
+
+        const string removeTaskCommand = "/removetask";
+        if (command.Equals(removeTaskCommand, StringComparison.OrdinalIgnoreCase) ||
+            command.StartsWith(removeTaskCommand + " ", StringComparison.OrdinalIgnoreCase))
+        {
+            await HandleRemoveTaskAsync(botClient, message, command, ct);
+            return;
+        }
+
+        await botClient.SendMessage(
+            message.Chat,
+            "Неизвестная команда. Используйте /help для получения справки.",
+            cancellationToken: ct);
+    }
+
+    private async Task OnCallbackQueryAsync(
+        ITelegramBotClient botClient,
+        Update update,
+        CallbackQuery query,
+        CancellationToken ct)
+    {
+        if (query.Data == null || query.Message == null)
         {
             return;
         }
 
-        try
+        await botClient.AnswerCallbackQuery(
+            query.Id,
+            cancellationToken: ct);
+
+        ToDoUser? user = await _userService.GetUserAsync(query.From.Id, ct);
+
+        if (user == null)
         {
-            string command = message.Text.Trim();
-            long telegramUserId = message.From.Id;
-            ToDoUser? user = await _userService.GetUserAsync(telegramUserId, ct);
-
-            if (command.Equals("/cancel", StringComparison.OrdinalIgnoreCase))
-            {
-                await _contextRepository.ResetContext(telegramUserId, ct);
-
-                await botClient.SendMessage(
-                    message.Chat,
-                    "Сценарий отменён.",
-                    replyMarkup: user == null
-                        ? BotKeyboards.CreateStartKeyboard()
-                        : BotKeyboards.CreateMainKeyboard(),
-                    cancellationToken: ct);
-
-                return;
-            }
-
-            ScenarioContext? context =
-                await _contextRepository.GetContext(telegramUserId, ct);
-
-            if (context != null)
-            {
-                await ProcessScenarioAsync(
-                    botClient,
-                    context,
-                    update,
-                    ct);
-
-                return;
-            }
-
-            switch (command.ToLowerInvariant())
-            {
-                case "/start":
-                    await HandleStartAsync(botClient, message, user, ct);
-                    return;
-                case "/help":
-                    await HandleHelpAsync(botClient, message, user, ct);
-                    return;
-                case "/info":
-                    await HandleInfoAsync(botClient, message, ct);
-                    return;
-                case "/hidekeyboard":
-                    await HandleHideKeyboardAsync(botClient, message, ct);
-                    return;
-            }
-
-            if (user == null)
-            {
-                await botClient.SendMessage(
-                    message.Chat,
-                    "Сначала зарегистрируйтесь с помощью команды /start.",
-                    replyMarkup: BotKeyboards.CreateStartKeyboard(),
-                    cancellationToken: ct);
-
-                return;
-            }
-
-            const string findCommand = "/find";
-            if (command.Equals(findCommand, StringComparison.OrdinalIgnoreCase) ||
-                command.StartsWith(findCommand + " ", StringComparison.OrdinalIgnoreCase))
-            {
-                await HandleFindAsync(botClient, message, user, command, ct);
-                return;
-            }
-
-            if (command.Equals("/report", StringComparison.OrdinalIgnoreCase))
-            {
-                await HandleReportAsync(botClient, message, user, ct);
-                return;
-            }
-
-            if (command.Equals("/addtask", StringComparison.OrdinalIgnoreCase))
-            {
-                ScenarioContext addTaskContext = new(ScenarioType.AddTask)
-                {
-                    UserId = telegramUserId
-                };
-
-                await ProcessScenarioAsync(
-                    botClient,
-                    addTaskContext,
-                    update,
-                    ct);
-
-                return;
-            }
-
-            if (command.Equals("/showtasks", StringComparison.OrdinalIgnoreCase))
-            {
-                await HandleShowTasksAsync(botClient, message, user, ct);
-                return;
-            }
-
-            if (command.Equals("/showalltasks", StringComparison.OrdinalIgnoreCase))
-            {
-                await HandleShowAllTasksAsync(botClient, message, user, ct);
-                return;
-            }
-
-            const string completeTaskCommand = "/completetask";
-            if (command.Equals(completeTaskCommand, StringComparison.OrdinalIgnoreCase) ||
-                command.StartsWith(completeTaskCommand + " ", StringComparison.OrdinalIgnoreCase))
-            {
-                await HandleCompleteTaskAsync(botClient, message, command, ct);
-                return;
-            }
-
-            const string removeTaskCommand = "/removetask";
-            if (command.Equals(removeTaskCommand, StringComparison.OrdinalIgnoreCase) ||
-                command.StartsWith(removeTaskCommand + " ", StringComparison.OrdinalIgnoreCase))
-            {
-                await HandleRemoveTaskAsync(botClient, message, command, ct);
-                return;
-            }
-
-            await botClient.SendMessage(
-                message.Chat,
-                "Неизвестная команда. Используйте /help для получения справки.",
-                cancellationToken: ct);
+            return;
         }
-        catch (Exception exception)
+
+        ScenarioContext? context =
+            await _contextRepository.GetContext(query.From.Id, ct);
+
+        if (context != null)
         {
-            await botClient.SendMessage(
-                message.Chat,
-                exception.Message,
-                cancellationToken: ct);
+            await ProcessScenarioAsync(botClient, context, update, ct);
+            return;
+        }
+
+        CallbackDto callback = CallbackDto.FromString(query.Data);
+
+        switch (callback.Action)
+        {
+            case "show":
+                ToDoListCallbackDto showCallback =
+                    ToDoListCallbackDto.FromString(query.Data);
+                await HandleShowTasksByListAsync(
+                    botClient,
+                    query.Message.Chat.Id,
+                    user,
+                    showCallback.ToDoListId,
+                    ct);
+                return;
+            case "addlist":
+                await StartScenarioAsync(
+                    botClient,
+                    update,
+                    query.From.Id,
+                    ScenarioType.AddList,
+                    ct);
+                return;
+            case "deletelist":
+                await StartScenarioAsync(
+                    botClient,
+                    update,
+                    query.From.Id,
+                    ScenarioType.DeleteList,
+                    ct);
+                return;
         }
     }
 
@@ -180,6 +257,96 @@ public class UpdateHandler : IUpdateHandler
     {
         Console.WriteLine($"Ошибка Telegram ({source}): {exception.Message}");
         return Task.CompletedTask;
+    }
+
+    private async Task StartScenarioAsync(
+        ITelegramBotClient botClient,
+        Update update,
+        long telegramUserId,
+        ScenarioType scenarioType,
+        CancellationToken ct)
+    {
+        ScenarioContext context = new(scenarioType)
+        {
+            UserId = telegramUserId
+        };
+
+        await ProcessScenarioAsync(botClient, context, update, ct);
+    }
+
+    private async Task HandleShowListsAsync(
+        ITelegramBotClient botClient,
+        long chatId,
+        ToDoUser user,
+        CancellationToken ct)
+    {
+        IReadOnlyList<ToDoList> lists =
+            await _toDoListService.GetUserLists(user.UserId, ct);
+
+        await botClient.SendMessage(
+            chatId,
+            "Выберите список",
+            replyMarkup: BotKeyboards.CreateShowListsKeyboard(lists),
+            cancellationToken: ct);
+    }
+
+    private async Task HandleShowTasksByListAsync(
+        ITelegramBotClient botClient,
+        long chatId,
+        ToDoUser user,
+        Guid? listId,
+        CancellationToken ct)
+    {
+        string listName = "Без списка";
+
+        if (listId != null)
+        {
+            ToDoList list = await _toDoListService.Get(listId.Value, ct)
+                ?? throw new InvalidOperationException("Список не найден.");
+
+            if (list.User.UserId != user.UserId)
+            {
+                throw new InvalidOperationException("Список принадлежит другому пользователю.");
+            }
+
+            listName = list.Name;
+        }
+
+        IReadOnlyList<ToDoItem> tasks =
+            await _toDoService.GetByUserIdAndList(user.UserId, listId, ct);
+
+        if (!tasks.Any())
+        {
+            await botClient.SendMessage(
+                chatId,
+                $"В списке \"{listName}\" нет задач.",
+                cancellationToken: ct);
+            return;
+        }
+
+        string responseText = $"Задачи списка \"{listName}\":";
+
+        foreach (ToDoItem task in tasks)
+        {
+            string state = task.State == ToDoItemState.Active
+                ? "Активна"
+                : "Выполнена";
+            string deadline = task.Deadline == default
+                ? "не указан"
+                : task.Deadline.ToString("dd.MM.yyyy");
+
+            responseText +=
+                $"\n{task.Name} — " +
+                $"{state} — " +
+                $"срок: {deadline} — " +
+                $"`{task.Id}`";
+        }
+
+        await botClient.SendMessage(
+            chatId,
+            responseText,
+            parseMode: ParseMode.Markdown,
+            cancellationToken: ct);
     }
 
     private async Task HandleStartAsync(
@@ -235,8 +402,7 @@ public class UpdateHandler : IUpdateHandler
                 "/report - Показать статистику по задачам",
                 "/addtask - Добавить задачу",
                 "/cancel - Отменить текущий сценарий",
-                "/showtasks - Показать активные задачи",
-                "/showalltasks - Показать все задачи",
+                "/show - Показать задачи по спискам",
                 "/completetask <Id> - Завершить задачу",
                 "/removetask <Id> - Удалить задачу");
         }
@@ -260,84 +426,6 @@ public class UpdateHandler : IUpdateHandler
         await botClient.SendMessage(
             message.Chat,
             "Версия программы: 1.0. Дата создания: 18.07.2026.",
-            cancellationToken: ct);
-    }
-
-    private async Task HandleShowTasksAsync(
-        ITelegramBotClient botClient,
-        Message message,
-        ToDoUser user,
-        CancellationToken ct)
-    {
-        IReadOnlyList<ToDoItem> tasks = await _toDoService.GetActiveByUserIdAsync(user.UserId, ct);
-
-        if (!tasks.Any())
-        {
-            await botClient.SendMessage(
-                message.Chat,
-                "Список активных задач пуст.",
-                cancellationToken: ct);
-            return;
-        }
-
-        string responseText = "Активные задачи:";
-        foreach (ToDoItem task in tasks)
-        {
-            string deadline = task.Deadline == default
-                ? "не указан"
-                : task.Deadline.ToString("dd.MM.yyyy");
-
-            responseText +=
-                $"\n{task.Name} — " +
-                $"{task.CreatedAt:dd.MM.yyyy HH:mm:ss} — " +
-                $"срок: {deadline} — " +
-                $"`{task.Id}`";
-        }
-
-        await botClient.SendMessage(
-            message.Chat,
-            responseText,
-            parseMode: ParseMode.Markdown,
-            cancellationToken: ct);
-    }
-
-    private async Task HandleShowAllTasksAsync(
-        ITelegramBotClient botClient,
-        Message message,
-        ToDoUser user,
-        CancellationToken ct)
-    {
-        IReadOnlyList<ToDoItem> tasks = await _toDoService.GetAllByUserIdAsync(user.UserId, ct);
-
-        if (!tasks.Any())
-        {
-            await botClient.SendMessage(
-                message.Chat,
-                "Список задач пуст.",
-                cancellationToken: ct);
-            return;
-        }
-
-        string responseText = "Все задачи:";
-        foreach (ToDoItem task in tasks)
-        {
-            string state = task.State == ToDoItemState.Active ? "Активна" : "Выполнена";
-            string deadline = task.Deadline == default
-                ? "не указан"
-                : task.Deadline.ToString("dd.MM.yyyy");
-
-            responseText +=
-                $"\n{task.Name} — " +
-                $"{state} — " +
-                $"{task.CreatedAt:dd.MM.yyyy HH:mm:ss} — " +
-                $"срок: {deadline} — " +
-                $"`{task.Id}`";
-        }
-
-        await botClient.SendMessage(
-            message.Chat,
-            responseText,
-            parseMode: ParseMode.Markdown,
             cancellationToken: ct);
     }
 

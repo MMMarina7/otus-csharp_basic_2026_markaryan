@@ -58,18 +58,26 @@ try
 
     IToDoReportService toDoReportService = new ToDoReportService(toDoRepository);
 
+    IToDoListRepository toDoListRepository = new FileToDoListRepository(
+        Path.Combine(dataDirectoryPath, "Lists"));
+
+    IToDoListService toDoListService = new ToDoListService(toDoListRepository);
+
     IScenarioContextRepository contextRepository =
         new InMemoryScenarioContextRepository();
 
     IScenario[] scenarios =
     [
-        new AddTaskScenario(userService, toDoService)
+        new AddTaskScenario(userService, toDoService, toDoListService),
+        new AddListScenario(userService, toDoListService),
+        new DeleteListScenario(userService, toDoListService, toDoService)
     ];
 
     IUpdateHandler updateHandler = new UpdateHandler(
         userService,
         toDoService,
         toDoReportService,
+        toDoListService,
         scenarios,
         contextRepository);
 
@@ -79,7 +87,11 @@ try
 
     ReceiverOptions receiverOptions = new()
     {
-        AllowedUpdates = [UpdateType.Message],
+        AllowedUpdates =
+        [
+            UpdateType.Message,
+            UpdateType.CallbackQuery
+        ],
         DropPendingUpdates = true
     };
 
@@ -89,8 +101,7 @@ try
         new() { Command = "help", Description = "Показать справку" },
         new() { Command = "info", Description = "Информация о программе" },
         new() { Command = "addtask", Description = "Добавить задачу" },
-        new() { Command = "showtasks", Description = "Показать активные задачи" },
-        new() { Command = "showalltasks", Description = "Показать все задачи" },
+        new() { Command = "show", Description = "Показать задачи по спискам" },
         new() { Command = "completetask", Description = "Завершить задачу" },
         new() { Command = "removetask", Description = "Удалить задачу" },
         new() { Command = "find", Description = "Найти задачи" },
