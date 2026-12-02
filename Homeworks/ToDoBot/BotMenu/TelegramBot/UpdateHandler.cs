@@ -6,6 +6,8 @@ using Telegram.Bot.Types.Enums;
 
 public class UpdateHandler : IUpdateHandler
 {
+    private static int _pageSize = 5;
+
     private readonly IUserService _userService;
     private readonly IToDoService _toDoService;
     private readonly IToDoReportService _toDoReportService;
@@ -163,22 +165,6 @@ public class UpdateHandler : IUpdateHandler
             return;
         }
 
-        const string completeTaskCommand = "/completetask";
-        if (command.Equals(completeTaskCommand, StringComparison.OrdinalIgnoreCase) ||
-            command.StartsWith(completeTaskCommand + " ", StringComparison.OrdinalIgnoreCase))
-        {
-            await HandleCompleteTaskAsync(botClient, message, command, ct);
-            return;
-        }
-
-        const string removeTaskCommand = "/removetask";
-        if (command.Equals(removeTaskCommand, StringComparison.OrdinalIgnoreCase) ||
-            command.StartsWith(removeTaskCommand + " ", StringComparison.OrdinalIgnoreCase))
-        {
-            await HandleRemoveTaskAsync(botClient, message, command, ct);
-            return;
-        }
-
         await botClient.SendMessage(
             message.Chat,
             "Неизвестная команда. Используйте /help для получения справки.",
@@ -221,13 +207,59 @@ public class UpdateHandler : IUpdateHandler
         switch (callback.Action)
         {
             case "show":
-                ToDoListCallbackDto showCallback =
-                    ToDoListCallbackDto.FromString(query.Data);
+                PagedListCallbackDto showCallback =
+                    PagedListCallbackDto.FromString(query.Data);
                 await HandleShowTasksByListAsync(
                     botClient,
-                    query.Message.Chat.Id,
+                    query.Message,
                     user,
-                    showCallback.ToDoListId,
+                    showCallback,
+                    ToDoItemState.Active,
+                    ct);
+                return;
+            case "show_completed":
+                PagedListCallbackDto completedCallback =
+                    PagedListCallbackDto.FromString(query.Data);
+                await HandleShowTasksByListAsync(
+                    botClient,
+                    query.Message,
+                    user,
+                    completedCallback,
+                    ToDoItemState.Completed,
+                    ct);
+                return;
+            case "showtask":
+                ToDoItemCallbackDto showTaskCallback =
+                    ToDoItemCallbackDto.FromString(query.Data);
+                await HandleShowTaskAsync(
+                    botClient,
+                    query.Message,
+                    user,
+                    showTaskCallback.ToDoItemId,
+                    ct);
+                return;
+            case "completetask":
+                ToDoItemCallbackDto completeTaskCallback =
+                    ToDoItemCallbackDto.FromString(query.Data);
+                await HandleCompleteTaskAsync(
+                    botClient,
+                    query.Message,
+                    user,
+                    completeTaskCallback.ToDoItemId,
+                    ct);
+                return;
+            case "deletetask":
+                ToDoItemCallbackDto deleteTaskCallback =
+                    ToDoItemCallbackDto.FromString(query.Data);
+                await EnsureTaskBelongsToUserAsync(
+                    deleteTaskCallback.ToDoItemId,
+                    user,
+                    ct);
+                await StartScenarioAsync(
+                    botClient,
+                    update,
+                    query.From.Id,
+                    ScenarioType.DeleteTask,
                     ct);
                 return;
             case "addlist":
@@ -292,16 +324,17 @@ public class UpdateHandler : IUpdateHandler
 
     private async Task HandleShowTasksByListAsync(
         ITelegramBotClient botClient,
-        long chatId,
+        Message message,
         ToDoUser user,
-        Guid? listId,
+        PagedListCallbackDto listDto,
+        ToDoItemState state,
         CancellationToken ct)
     {
         string listName = "Без списка";
 
-        if (listId != null)
+        if (listDto.ToDoListId != null)
         {
-            ToDoList list = await _toDoListService.Get(listId.Value, ct)
+            ToDoList list = await _toDoListService.Get(listDto.ToDoListId.Value, ct)
                 ?? throw new InvalidOperationException("Список не найден.");
 
             if (list.User.UserId != user.UserId)
@@ -312,41 +345,206 @@ public class UpdateHandler : IUpdateHandler
             listName = list.Name;
         }
 
-        IReadOnlyList<ToDoItem> tasks =
-            await _toDoService.GetByUserIdAndList(user.UserId, listId, ct);
+        IReadOnlyList<ToDoItem> allTasks =
+            await _toDoService.GetByUserIdAndList(
+                user.UserId,
+                listDto.ToDoListId,
+                ct);
+
+        IReadOnlyList<ToDoItem> tasks = allTasks
+            .Where(task => task.State == state)
+            .OrderBy(task => task.CreatedAt)
+            .ToList();
 
         if (!tasks.Any())
         {
-            await botClient.SendMessage(
-                chatId,
-                $"В списке \"{listName}\" нет задач.",
+            InlineKeyboardMarkup? replyMarkup = null;
+
+            if (state == ToDoItemState.Active)
+            {
+                replyMarkup = new InlineKeyboardMarkup(
+                    new[]
+                    {
+                        new[]
+                        {
+                            InlineKeyboardButton.WithCallbackData(
+                                "☑️Посмотреть выполненные",
+                                new PagedListCallbackDto
+                                {
+                                    Action = "show_completed",
+                                    ToDoListId = listDto.ToDoListId,
+                                    Page = 0
+                                }.ToString())
+                        }
+                    });
+            }
+
+            await botClient.EditMessageText(
+                message.Chat.Id,
+                message.Id,
+                "Задач нет",
+                replyMarkup: replyMarkup,
                 cancellationToken: ct);
             return;
         }
 
-        string responseText = $"Задачи списка \"{listName}\":";
+        IReadOnlyList<KeyValuePair<string, string>> callbackData = tasks
+            .Select(task => new KeyValuePair<string, string>(
+                task.Name,
+                new ToDoItemCallbackDto
+                {
+                    Action = "showtask",
+                    ToDoItemId = task.Id
+                }.ToString()))
+            .ToList();
 
-        foreach (ToDoItem task in tasks)
+        string title = state == ToDoItemState.Active
+            ? $"Активные задачи списка \"{listName}\""
+            : $"Выполненные задачи списка \"{listName}\"";
+
+        await botClient.EditMessageText(
+            message.Chat.Id,
+            message.Id,
+            title,
+            replyMarkup: BuildPagedButtons(callbackData, listDto),
+            cancellationToken: ct);
+    }
+
+    private async Task HandleShowTaskAsync(
+        ITelegramBotClient botClient,
+        Message message,
+        ToDoUser user,
+        Guid taskId,
+        CancellationToken ct)
+    {
+        ToDoItem task = await EnsureTaskBelongsToUserAsync(taskId, user, ct);
+        string state = task.State == ToDoItemState.Active
+            ? "Активна"
+            : "Выполнена";
+        string deadline = task.Deadline == default
+            ? "не указан"
+            : task.Deadline.ToString("dd.MM.yyyy");
+        string listName = task.List?.Name ?? "Без списка";
+        string responseText = string.Join(
+            Environment.NewLine,
+            $"Задача: {task.Name}",
+            $"Список: {listName}",
+            $"Статус: {state}",
+            $"Срок: {deadline}",
+            $"Создана: {task.CreatedAt:dd.MM.yyyy HH:mm:ss}");
+
+        await botClient.EditMessageText(
+            message.Chat.Id,
+            message.Id,
+            responseText,
+            replyMarkup: BotKeyboards.CreateTaskActionsKeyboard(task.Id),
+            cancellationToken: ct);
+    }
+
+    private async Task HandleCompleteTaskAsync(
+        ITelegramBotClient botClient,
+        Message message,
+        ToDoUser user,
+        Guid taskId,
+        CancellationToken ct)
+    {
+        ToDoItem task = await EnsureTaskBelongsToUserAsync(taskId, user, ct);
+
+        await _toDoService.MarkCompletedAsync(task.Id, ct);
+        await botClient.EditMessageText(
+            message.Chat.Id,
+            message.Id,
+            $"Задача \"{task.Name}\" отмечена как выполненная.",
+            cancellationToken: ct);
+    }
+
+    private async Task<ToDoItem> EnsureTaskBelongsToUserAsync(
+        Guid taskId,
+        ToDoUser user,
+        CancellationToken ct)
+    {
+        ToDoItem task = await _toDoService.Get(taskId, ct)
+            ?? throw new InvalidOperationException("Задача не найдена.");
+
+        if (task.User.UserId != user.UserId)
         {
-            string state = task.State == ToDoItemState.Active
-                ? "Активна"
-                : "Выполнена";
-            string deadline = task.Deadline == default
-                ? "не указан"
-                : task.Deadline.ToString("dd.MM.yyyy");
-
-            responseText +=
-                $"\n{task.Name} — " +
-                $"{state} — " +
-                $"срок: {deadline} — " +
-                $"`{task.Id}`";
+            throw new InvalidOperationException("Задача принадлежит другому пользователю.");
         }
 
-        await botClient.SendMessage(
-            chatId,
-            responseText,
-            parseMode: ParseMode.Markdown,
-            cancellationToken: ct);
+        return task;
+    }
+
+    private static InlineKeyboardMarkup BuildPagedButtons(
+        IReadOnlyList<KeyValuePair<string, string>> callbackData,
+        PagedListCallbackDto listDto)
+    {
+        int totalPages = (int)Math.Ceiling(callbackData.Count / (double)_pageSize);
+
+        if (listDto.Page >= totalPages)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(listDto.Page),
+                "Страница не существует.");
+        }
+
+        List<InlineKeyboardButton[]> rows = callbackData
+            .GetBatchByNumber(_pageSize, listDto.Page)
+            .Select(item => new[]
+            {
+                InlineKeyboardButton.WithCallbackData(item.Key, item.Value)
+            })
+            .ToList();
+
+        List<InlineKeyboardButton> navigationButtons = new();
+
+        if (listDto.Page > 0)
+        {
+            navigationButtons.Add(
+                InlineKeyboardButton.WithCallbackData(
+                    "⬅️",
+                    new PagedListCallbackDto
+                    {
+                        Action = listDto.Action,
+                        ToDoListId = listDto.ToDoListId,
+                        Page = listDto.Page - 1
+                    }.ToString()));
+        }
+
+        if (listDto.Page < totalPages - 1)
+        {
+            navigationButtons.Add(
+                InlineKeyboardButton.WithCallbackData(
+                    "➡️",
+                    new PagedListCallbackDto
+                    {
+                        Action = listDto.Action,
+                        ToDoListId = listDto.ToDoListId,
+                        Page = listDto.Page + 1
+                    }.ToString()));
+        }
+
+        if (navigationButtons.Any())
+        {
+            rows.Add(navigationButtons.ToArray());
+        }
+
+        if (listDto.Action == "show")
+        {
+            rows.Add(
+                new[]
+                {
+                    InlineKeyboardButton.WithCallbackData(
+                        "☑️Посмотреть выполненные",
+                        new PagedListCallbackDto
+                        {
+                            Action = "show_completed",
+                            ToDoListId = listDto.ToDoListId,
+                            Page = 0
+                        }.ToString())
+                });
+        }
+
+        return new InlineKeyboardMarkup(rows);
     }
 
     private async Task HandleStartAsync(
@@ -402,9 +600,7 @@ public class UpdateHandler : IUpdateHandler
                 "/report - Показать статистику по задачам",
                 "/addtask - Добавить задачу",
                 "/cancel - Отменить текущий сценарий",
-                "/show - Показать задачи по спискам",
-                "/completetask <Id> - Завершить задачу",
-                "/removetask <Id> - Удалить задачу");
+                "/show - Показать задачи по спискам");
         }
 
         ReplyKeyboardMarkup keyboard = user == null
@@ -426,48 +622,6 @@ public class UpdateHandler : IUpdateHandler
         await botClient.SendMessage(
             message.Chat,
             "Версия программы: 1.0. Дата создания: 18.07.2026.",
-            cancellationToken: ct);
-    }
-
-    private async Task HandleCompleteTaskAsync(
-        ITelegramBotClient botClient,
-        Message message,
-        string command,
-        CancellationToken ct)
-    {
-        const string completeTaskCommand = "/completetask";
-        string idText = command[completeTaskCommand.Length..].Trim();
-
-        if (!Guid.TryParse(idText, out Guid taskId))
-        {
-            throw new ArgumentException("Неверный формат идентификатора задачи.");
-        }
-
-        await _toDoService.MarkCompletedAsync(taskId, ct);
-        await botClient.SendMessage(
-            message.Chat,
-            "Задача отмечена как выполненная.",
-            cancellationToken: ct);
-    }
-
-    private async Task HandleRemoveTaskAsync(
-        ITelegramBotClient botClient,
-        Message message,
-        string command,
-        CancellationToken ct)
-    {
-        const string removeTaskCommand = "/removetask";
-        string idText = command[removeTaskCommand.Length..].Trim();
-
-        if (!Guid.TryParse(idText, out Guid taskId))
-        {
-            throw new ArgumentException("Неверный формат идентификатора задачи.");
-        }
-
-        await _toDoService.DeleteAsync(taskId, ct);
-        await botClient.SendMessage(
-            message.Chat,
-            "Задача удалена.",
             cancellationToken: ct);
     }
 

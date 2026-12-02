@@ -1,5 +1,7 @@
 public interface IToDoService
 {
+    Task<ToDoItem?> Get(Guid toDoItemId, CancellationToken ct);
+
     Task<IReadOnlyList<ToDoItem>> GetAllByUserIdAsync(Guid userId, CancellationToken ct);
 
     Task<IReadOnlyList<ToDoItem>> GetActiveByUserIdAsync(Guid userId, CancellationToken ct);

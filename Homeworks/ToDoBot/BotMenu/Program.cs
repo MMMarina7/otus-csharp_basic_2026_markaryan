@@ -70,7 +70,8 @@ try
     [
         new AddTaskScenario(userService, toDoService, toDoListService),
         new AddListScenario(userService, toDoListService),
-        new DeleteListScenario(userService, toDoListService, toDoService)
+        new DeleteListScenario(userService, toDoListService, toDoService),
+        new DeleteTaskScenario(toDoService)
     ];
 
     IUpdateHandler updateHandler = new UpdateHandler(
@@ -102,8 +103,6 @@ try
         new() { Command = "info", Description = "Информация о программе" },
         new() { Command = "addtask", Description = "Добавить задачу" },
         new() { Command = "show", Description = "Показать задачи по спискам" },
-        new() { Command = "completetask", Description = "Завершить задачу" },
-        new() { Command = "removetask", Description = "Удалить задачу" },
         new() { Command = "find", Description = "Найти задачи" },
         new() { Command = "report", Description = "Показать статистику" },
         new() { Command = "cancel", Description = "Отменить текущий сценарий" },

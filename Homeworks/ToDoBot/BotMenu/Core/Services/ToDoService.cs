@@ -14,6 +14,11 @@ public class ToDoService : IToDoService
         _maxTaskLength = maxTaskLength;
     }
 
+    public async Task<ToDoItem?> Get(Guid toDoItemId, CancellationToken ct)
+    {
+        return await _toDoRepository.GetAsync(toDoItemId, ct);
+    }
+
     public async Task<IReadOnlyList<ToDoItem>> GetAllByUserIdAsync(Guid userId, CancellationToken ct)
     {
         return await _toDoRepository.GetAllByUserIdAsync(userId, ct);

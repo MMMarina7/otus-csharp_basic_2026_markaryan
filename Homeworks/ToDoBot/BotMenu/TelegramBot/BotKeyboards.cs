@@ -61,10 +61,11 @@ public static class BotKeyboards
             {
                 InlineKeyboardButton.WithCallbackData(
                     "📌Без списка",
-                    new ToDoListCallbackDto
+                    new PagedListCallbackDto
                     {
                         Action = "show",
-                        ToDoListId = null
+                        ToDoListId = null,
+                        Page = 0
                     }.ToString())
             }
         };
@@ -74,10 +75,11 @@ public static class BotKeyboards
             {
                 InlineKeyboardButton.WithCallbackData(
                     list.Name,
-                    new ToDoListCallbackDto
+                    new PagedListCallbackDto
                     {
                         Action = "show",
-                        ToDoListId = list.Id
+                        ToDoListId = list.Id,
+                        Page = 0
                     }.ToString())
             }));
 
@@ -150,6 +152,31 @@ public static class BotKeyboards
                 {
                     InlineKeyboardButton.WithCallbackData("✅Да", "yes"),
                     InlineKeyboardButton.WithCallbackData("❌Нет", "no")
+                }
+            });
+    }
+
+    public static InlineKeyboardMarkup CreateTaskActionsKeyboard(Guid taskId)
+    {
+        return new InlineKeyboardMarkup(
+            new[]
+            {
+                new[]
+                {
+                    InlineKeyboardButton.WithCallbackData(
+                        "✅Выполнить",
+                        new ToDoItemCallbackDto
+                        {
+                            Action = "completetask",
+                            ToDoItemId = taskId
+                        }.ToString()),
+                    InlineKeyboardButton.WithCallbackData(
+                        "❌Удалить",
+                        new ToDoItemCallbackDto
+                        {
+                            Action = "deletetask",
+                            ToDoItemId = taskId
+                        }.ToString())
                 }
             });
     }
